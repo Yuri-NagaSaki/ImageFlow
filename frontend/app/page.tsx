@@ -1,7 +1,8 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { getApiKey, validateApiKey, setApiKey } from './utils/auth'
+import { extractClipboardImageFiles, isEditableElement } from './utils/pasteUtils'
 import { api } from './utils/request'
 import ApiKeyModal from './components/ApiKeyModal'
 import { UploadResponse, StatusMessage as StatusMessageType, ConfigSettings } from './types'
@@ -29,6 +30,7 @@ export default function Home() {
   const [fileDetails, setFileDetails] = useState<{ id: string, file: File }[]>([])
   const [selectedTags, setSelectedTags] = useState<string[]>([])
   const [expiryMinutes, setExpiryMinutes] = useState<number>(0)
+  const isUploadingRef = useRef(false)
 
   useEffect(() => {
     if (uploadResults.length > 0 && !showResultSidebar) {
@@ -90,108 +92,193 @@ export default function Home() {
     fetchConfig()
   }, [])
 
+  const uploadFiles = useCallback(
+    async (
+      selectedFiles: File[],
+      options?: { clearQueue?: boolean; statusPrefix?: string }
+    ) => {
+      if (selectedFiles.length === 0) return
+
+      if (isUploadingRef.current) {
+        setStatus({
+          type: 'warning',
+          message: '正在上传中，请等待当前上传完成'
+        })
+        return
+      }
+
+      const apiKey = getApiKey()
+      if (!apiKey) {
+        setShowApiKeyModal(true)
+        setStatus({
+          type: 'warning',
+          message: '请先验证 API Key 后再上传图片'
+        })
+        return
+      }
+
+      let filesToUpload = selectedFiles
+      let truncated = false
+      if (filesToUpload.length > maxUploadCount) {
+        filesToUpload = filesToUpload.slice(0, maxUploadCount)
+        truncated = true
+      }
+
+      isUploadingRef.current = true
+      setIsUploading(true)
+      setUploadProgress(0)
+
+      if (options?.statusPrefix) {
+        setStatus({
+          type: truncated ? 'warning' : 'success',
+          message: truncated
+            ? `${options.statusPrefix}（超出单次限制，已自动截取前 ${maxUploadCount} 张）`
+            : options.statusPrefix
+        })
+      } else {
+        setStatus(null)
+      }
+
+      let progressInterval: ReturnType<typeof setInterval> | null = null
+
+      try {
+        progressInterval = setInterval(() => {
+          setUploadProgress(prev => {
+            if (prev >= 90) {
+              if (progressInterval) {
+                clearInterval(progressInterval)
+                progressInterval = null
+              }
+              return prev
+            }
+            return prev + 5
+          })
+        }, 300)
+
+        // 添加过期时间参数
+        const formData = new FormData()
+        filesToUpload.forEach(file => {
+          formData.append('images[]', file)
+        })
+
+        // 添加过期时间参数（分钟）
+        formData.append('expiryMinutes', expiryMinutes.toString())
+
+        // 添加标签参数
+        if (selectedTags.length > 0) {
+          formData.append('tags', selectedTags.join(','))
+        }
+
+        // 使用自定义上传方法
+        const result = await api.request<UploadResponse>('/api/upload', {
+          method: 'POST',
+          body: formData,
+        })
+
+        if (progressInterval) {
+          clearInterval(progressInterval)
+          progressInterval = null
+        }
+        setUploadProgress(100)
+
+        const resultsWithIds = result.results.map(item => {
+          // Extract the real image ID from the original URL if available
+          let imageId = Math.random().toString(36).substring(2) // Default to random ID
+          let path = item.urls?.original || ''
+
+          if (item.urls?.original) {
+            // Extract file ID from the original URL
+            const urlParts = item.urls.original.split('/')
+            const filename = urlParts[urlParts.length - 1]
+            if (filename.includes('.')) {
+              imageId = filename.split('.')[0] // Remove file extension to get ID
+            }
+          }
+
+          return {
+            ...item,
+            id: imageId,
+            path
+          }
+        })
+
+        setUploadResults(resultsWithIds)
+        setShowResultSidebar(true)
+        setShowPreviewSidebar(false)
+
+        const successCount = resultsWithIds.filter(r => r.status === 'success').length
+        const errorCount = resultsWithIds.filter(r => r.status === 'error').length
+        const totalCount = resultsWithIds.length
+
+        setStatus({
+          type: errorCount === 0 ? 'success' : 'warning',
+          message: `上传完成：共${totalCount}张，${successCount}张成功，${errorCount}张失败`
+        })
+
+        if (options?.clearQueue ?? true) {
+          // 重置文件详情，清空上传队列
+          setFileDetails([])
+        }
+      } catch (error) {
+        if (progressInterval) {
+          clearInterval(progressInterval)
+          progressInterval = null
+        }
+
+        let errorMessage = '上传失败，请重试'
+
+        if (error instanceof Error) {
+          if (error.message.includes('超过最大上传数量') || error.message.includes('maximum upload')) {
+            errorMessage = `上传失败：超过最大上传数量限制（${maxUploadCount}张图片）`
+          } else {
+            errorMessage = `上传失败：${error.message}`
+          }
+        }
+
+        setStatus({
+          type: 'error',
+          message: errorMessage
+        })
+      } finally {
+        if (progressInterval) {
+          clearInterval(progressInterval)
+          progressInterval = null
+        }
+        isUploadingRef.current = false
+        setIsUploading(false)
+        setTimeout(() => setUploadProgress(0), 1000)
+      }
+    },
+    [expiryMinutes, selectedTags, maxUploadCount]
+  )
+
   const handleUpload = async () => {
     const selectedFiles = fileDetails.map(item => item.file)
-    
-    if (selectedFiles.length === 0) return
-
-    const apiKey = getApiKey()
-    if (!apiKey) {
-      setShowApiKeyModal(true)
-      return
-    }
-
-    setIsUploading(true)
-    setUploadProgress(0)
-    setStatus(null)
-
-    try {
-      const progressInterval = setInterval(() => {
-        setUploadProgress(prev => {
-          if (prev >= 90) {
-            clearInterval(progressInterval)
-            return prev
-          }
-          return prev + 5
-        })
-      }, 300)
-
-      // 添加过期时间参数
-      const formData = new FormData()
-      selectedFiles.forEach(file => {
-        formData.append('images[]', file)
-      })
-
-      // 添加过期时间参数（分钟）
-      formData.append('expiryMinutes', expiryMinutes.toString())
-
-      // 添加标签参数
-      if (selectedTags.length > 0) {
-        formData.append('tags', selectedTags.join(','))
-      }
-
-      // 使用自定义上传方法
-      const result = await api.request<UploadResponse>('/api/upload', {
-        method: 'POST',
-        body: formData,
-      })
-
-      clearInterval(progressInterval)
-      setUploadProgress(100)
-
-      const resultsWithIds = result.results.map(item => {
-        // Extract the real image ID from the original URL if available
-        let imageId = Math.random().toString(36).substring(2) // Default to random ID
-        let path = item.urls?.original || ''
-
-        if (item.urls?.original) {
-          // Extract file ID from the original URL
-          const urlParts = item.urls.original.split('/')
-          const filename = urlParts[urlParts.length - 1]
-          if (filename.includes('.')) {
-            imageId = filename.split('.')[0] // Remove file extension to get ID
-          }
-        }
-
-        return {
-          ...item,
-          id: imageId,
-          path
-        }
-      })
-
-      setUploadResults(resultsWithIds)
-      const successCount = resultsWithIds.filter(r => r.status === 'success').length
-      const errorCount = resultsWithIds.filter(r => r.status === 'error').length
-      const totalCount = resultsWithIds.length
-
-      setStatus({
-        type: errorCount === 0 ? 'success' : 'warning',
-        message: `上传完成：共${totalCount}张，${successCount}张成功，${errorCount}张失败`
-      })
-      
-      // 重置文件详情，清空上传队列
-      setFileDetails([])
-    } catch (error) {
-      let errorMessage = '上传失败，请重试'
-
-      if (error instanceof Error) {
-        if (error.message.includes('超过最大上传数量') || error.message.includes('maximum upload')) {
-          errorMessage = `上传失败：超过最大上传数量限制（${maxUploadCount}张图片）`
-        } else {
-          errorMessage = `上传失败：${error.message}`
-        }
-      }
-
-      setStatus({
-        type: 'error',
-        message: errorMessage
-      })
-    } finally {
-      setIsUploading(false)
-      setTimeout(() => setUploadProgress(0), 1000)
-    }
+    await uploadFiles(selectedFiles, { clearQueue: true })
   }
+
+  useEffect(() => {
+    const handlePaste = (event: ClipboardEvent) => {
+      if (showApiKeyModal) return
+      if (isEditableElement(event.target) || isEditableElement(document.activeElement)) {
+        return
+      }
+
+      const pastedImages = extractClipboardImageFiles(event.clipboardData)
+      if (pastedImages.length === 0) return
+
+      event.preventDefault()
+      void uploadFiles(pastedImages, {
+        clearQueue: false,
+        statusPrefix: `检测到剪贴板中的 ${pastedImages.length} 张图片，正在自动上传...`,
+      })
+    }
+
+    window.addEventListener('paste', handlePaste)
+    return () => {
+      window.removeEventListener('paste', handlePaste)
+    }
+  }, [showApiKeyModal, uploadFiles])
 
   const handleDeleteImage = async (id: string) => {
     try {
@@ -276,6 +363,10 @@ export default function Home() {
   return (
     <div className="max-w-4xl mx-auto px-6 py-8" style={mainContentStyle}>
       <Header onApiKeyClick={() => setShowApiKeyModal(true)} isKeyVerified={isKeyVerified} />
+
+      {status && (
+        <StatusMessage type={status.type} message={status.message} />
+      )}
 
       <UploadSection
         onUpload={handleUpload}

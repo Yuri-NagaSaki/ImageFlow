@@ -58,15 +58,15 @@ export default function UploadSection({
     fetchTags()
   }, [])
 
-  // 监听上传状态变化，当上传完成时清空选择的文件
+  // 监听上传状态变化，当上传完成且队列已清空时清空选择的文件
   useEffect(() => {
-    if (wasUploading && !isUploading) {
+    if (wasUploading && !isUploading && fileCount === 0) {
       setSelectedFiles([])
       setFileDetails([])
       setExceedsLimit(false)
     }
     setWasUploading(isUploading)
-  }, [isUploading, wasUploading])
+  }, [isUploading, wasUploading, fileCount])
 
   // 如果fileCount从外部变为0，清空本地状态
   useEffect(() => {

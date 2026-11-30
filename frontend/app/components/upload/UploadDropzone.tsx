@@ -44,7 +44,17 @@ export default function UploadDropzone({ onFilesSelected, maxUploadCount }: Uplo
         <UploadIcon className="h-10 w-10 text-indigo-500" />
       </div>
       <p className="text-lg font-medium mb-2">拖放多张图片到这里</p>
-      <p className="text-sm text-light-text-secondary dark:text-dark-text-secondary mb-4">或者点击选择文件（可多选）</p>
+      <p className="text-sm text-light-text-secondary dark:text-dark-text-secondary mb-2">
+        或者点击选择文件（可多选），也可直接按{' '}
+        <kbd className="px-1.5 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded">
+          Ctrl+V
+        </kbd>
+        {' / '}
+        <kbd className="px-1.5 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded">
+          ⌘+V
+        </kbd>
+        {' '}粘贴自动上传
+      </p>
       <p className="text-sm text-light-text-secondary dark:text-dark-text-secondary mb-4">最多可选择 {maxUploadCount} 张图片</p>
       <input
         type="file"
